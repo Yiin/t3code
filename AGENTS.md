@@ -40,6 +40,21 @@ The rest of this document is meant to help you navigate the codebase and make ch
 
 Of note: Most T3 Code contributions will come from T3 Code itself, often controlled remotely. This means you should be careful about accessing data, killing dev servers, and other things that may damage the T3 Code instance that the contributor is using.
 
+## Subscription account integration
+
+Epic `t3code-kypx` uses Beads in `/home/yiin/Projects/t3code`.
+The account tool source lives in `/home/yiin/.local/share/system-docs`.
+Read that repository's `dev-tools/subscription-accounts-orientation.md` for its contracts.
+This checkout owns the T3 integration children only.
+
+- Native Codex authentication and `CodexManagedRuntime` token-sharing are separate. Keep token-sharing outside this migration.
+- `apps/server/src/provider/Drivers/CodexHomeLayout.ts` owns private Codex homes.
+- `apps/server/src/provider/antigravityAuthSupport.ts` owns Antigravity profiles and launch arguments.
+- `apps/server/src/provider/Layers/AntigravityAuth.ts` owns Antigravity authentication lifecycle.
+- Fleet-managed Antigravity instances must use ACP. Do not reuse direct HTTP quota probes from `antigravityUsageLimits.ts`.
+- Do not assume a credential file write switches a running session. Follow the research child's proven activation contract.
+- Use fake credentials and isolated profiles. Do not deploy or modify live credentials during source work.
+
 ## Terminology
 
 - **you** = the agent reading this file. **we / us / maintainers** = Theo, Julius, and the people building T3 Code. **user** = person driving coding agents in T3 Code. **agent** = coding agent running inside T3 Code.
