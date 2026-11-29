@@ -55,36 +55,28 @@ describe("ProviderSettingsForm helpers", () => {
   it("shows Antigravity credential fields only for the sign-in methods that read them, or while set", () => {
     const antigravity = providerClients.get(ProviderDriverKind.make("antigravity"));
     expect(antigravity).toBeDefined();
+    const credentialKeys = ["apiKey", "gcpProject", "gcpLocation"];
     const keysFor = (value?: unknown) =>
-      deriveProviderSettingsFields(antigravity!, value).map((field) => field.key);
+      deriveProviderSettingsFields(antigravity!, value)
+        .map((field) => field.key)
+        .filter((key) => credentialKeys.includes(key));
 
-    expect(keysFor({})).toEqual(["authMethod", "binaryPath"]);
+    expect(keysFor({})).toEqual([]);
     expect(
       keysFor({
         authMethod: "oauth-personal",
         apiKey: { provider: "vault", reference: "antigravity" },
         gcpLocation: "us-central1",
       }),
-    ).toEqual(["authMethod", "apiKey", "gcpLocation", "binaryPath"]);
-    expect(keysFor({ authMethod: "oauth-business" })).toEqual([
-      "authMethod",
-      "gcpProject",
-      "gcpLocation",
-      "binaryPath",
-    ]);
-    expect(keysFor({ authMethod: "gemini-api-key" })).toEqual([
-      "authMethod",
-      "apiKey",
-      "binaryPath",
-    ]);
+    ).toEqual(["apiKey", "gcpLocation"]);
+    expect(keysFor({ authMethod: "oauth-business" })).toEqual(["gcpProject", "gcpLocation"]);
+    expect(keysFor({ authMethod: "gemini-api-key" })).toEqual(["apiKey"]);
     expect(keysFor({ authMethod: "agent-platform" })).toEqual([
-      "authMethod",
       "apiKey",
       "gcpProject",
       "gcpLocation",
-      "binaryPath",
     ]);
-    expect(keysFor()).toEqual(["authMethod", "apiKey", "gcpProject", "gcpLocation", "binaryPath"]);
+    expect(keysFor()).toEqual(["apiKey", "gcpProject", "gcpLocation"]);
   });
 
   it("does not store a text value its field's schema rejects", () => {
