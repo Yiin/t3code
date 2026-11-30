@@ -30,7 +30,9 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 import {
+  ANTIGRAVITY_HIGH_CONTEXT_DELAY_MS,
   ANTIGRAVITY_IDLE_COMPACTION_DELAY_MS,
+  ANTIGRAVITY_IDLE_COMPACTION_MAX_AGE_MS,
   idleCompactionWindow,
   type IdleCompactionRecords,
 } from "./IdleCompaction.ts";
@@ -258,10 +260,62 @@ describe("idleCompactionWindow", () => {
     expect(idleCompactionWindow(ag, NOW_MS, { minTokens: 150_000 })).toEqual({
       runId,
       startMs: NOW_MS + ANTIGRAVITY_IDLE_COMPACTION_DELAY_MS,
-      endMs: NOW_MS + 10 * MINUTE_MS,
+      endMs: NOW_MS + ANTIGRAVITY_IDLE_COMPACTION_MAX_AGE_MS,
     });
     // Skips if the completion is already older than the warm window ceiling
-    expect(idleCompactionWindow(ag, NOW_MS + 10 * MINUTE_MS, { minTokens: 150_000 })).toBeNull();
+    expect(
+      idleCompactionWindow(ag, NOW_MS + ANTIGRAVITY_IDLE_COMPACTION_MAX_AGE_MS, {
+        minTokens: 150_000,
+      }),
+    ).toBeNull();
+
+    // Skips while an app-owned delegated task is active below the 300K high-context ceiling,
+    // then compacts at 60s once context crosses 300K so busy coordinators do not climb to 500K+.
+    ag.providerThreads = [
+      {
+        ...ag.providerThreads[0]!,
+        contextUsage: { usedTokens: 220_000, maxTokens: 1_048_576 },
+      },
+    ];
+    ag.turnItems = [
+      {
+        id: TurnItemId.make("ag-delegate-item"),
+        threadId,
+        runId,
+        nodeId: NodeId.make("ag-delegate-node"),
+        providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "running",
+        title: "Delegated lane",
+        startedAt: at(-MINUTE_MS),
+        completedAt: null,
+        updatedAt: at(-MINUTE_MS),
+        type: "subagent",
+        subagentId: NodeId.make("ag-delegate-node"),
+        origin: "app_owned",
+        driver: ProviderDriverKind.make("antigravity"),
+        providerInstanceId: agInstance,
+        childThreadId: ThreadId.make("ag-delegate-child"),
+        prompt: "Run lane",
+        result: null,
+      },
+    ];
+    expect(idleCompactionWindow(ag, NOW_MS)).toBeNull();
+
+    ag.providerThreads = [
+      {
+        ...ag.providerThreads[0]!,
+        contextUsage: { usedTokens: 320_000, maxTokens: 1_048_576 },
+      },
+    ];
+    expect(idleCompactionWindow(ag, NOW_MS)).toEqual({
+      runId,
+      startMs: NOW_MS + ANTIGRAVITY_HIGH_CONTEXT_DELAY_MS,
+      endMs: NOW_MS + ANTIGRAVITY_IDLE_COMPACTION_MAX_AGE_MS,
+    });
   });
 });
 

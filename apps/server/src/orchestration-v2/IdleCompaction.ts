@@ -1,4 +1,8 @@
-import { isListedThreadLineage, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import {
+  isListedThreadLineage,
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts";
 import { COMPACTION_SUGGESTION_MIN_TOKENS } from "@t3tools/shared/claudeCompaction";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
@@ -10,11 +14,12 @@ const MIN_CONTEXT_TOKENS = COMPACTION_SUGGESTION_MIN_TOKENS;
 // Start this long before the cache expires: enough for the session to resume
 // and send the compaction while the cache is still warm.
 const LEAD_MS = 2 * 60_000;
-// Antigravity ACP does not report an explicit prompt-cache TTL and Gemini's
-// implicit cache cools quickly, so compact shortly after a turn settles
-// (between jobs) while the cache is still hot.
-export const ANTIGRAVITY_IDLE_COMPACTION_DELAY_MS = 30_000;
-const ANTIGRAVITY_IDLE_COMPACTION_MAX_AGE_MS = 10 * 60_000;
+// Wait 5 minutes with no active delegated children before compacting Antigravity,
+// or 60s past 300K tokens so busy coordinators never climb to 500K+.
+export const ANTIGRAVITY_IDLE_COMPACTION_DELAY_MS = 5 * 60_000;
+export const ANTIGRAVITY_IDLE_COMPACTION_MAX_AGE_MS = 30 * 60_000;
+const ANTIGRAVITY_HIGH_CONTEXT_TOKENS = 300_000;
+export const ANTIGRAVITY_HIGH_CONTEXT_DELAY_MS = 60_000;
 
 export type IdleCompactionRecords = Pick<
   OrchestrationV2ThreadProjection,
@@ -109,8 +114,19 @@ export function idleCompactionWindow(
   if (providerThread.driver === "antigravity") {
     const usedTokens = providerThread.contextUsage?.usedTokens ?? usages[0]?.usedTokens ?? 0;
     if (usedTokens < minTokens) return null;
+    const highContext = usedTokens >= Math.max(minTokens, ANTIGRAVITY_HIGH_CONTEXT_TOKENS);
+    const hasActiveDelegatedSubagent = turnItems.some(
+      (item) =>
+        item.type === "subagent" &&
+        item.origin === "app_owned" &&
+        isOrchestrationV2WorkActive(item.status),
+    );
+    if (!highContext && hasActiveDelegatedSubagent) return null;
+    const delayMs = highContext
+      ? ANTIGRAVITY_HIGH_CONTEXT_DELAY_MS
+      : ANTIGRAVITY_IDLE_COMPACTION_DELAY_MS;
     const completedAtMs = DateTime.toEpochMillis(latestRun.completedAt);
-    const startMs = completedAtMs + ANTIGRAVITY_IDLE_COMPACTION_DELAY_MS;
+    const startMs = completedAtMs + delayMs;
     const endMs = completedAtMs + ANTIGRAVITY_IDLE_COMPACTION_MAX_AGE_MS;
     if (nowMs >= endMs) return null;
     return { runId: latestRun.id, startMs, endMs };
