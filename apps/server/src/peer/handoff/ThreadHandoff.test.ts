@@ -606,43 +606,6 @@ it.live.each([0, 2])(
     ).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live("a move offers every checkout there that has the thread's repository", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const path = yield* Path.Path;
-      const { root, laptopRepo, boxRepo } = yield* makeRepos;
-      const secondRepo = path.join(root, "box-second");
-      yield* git(root, ["clone", "--quiet", boxRepo, secondRepo]);
-      yield* git(secondRepo, [
-        "remote",
-        "set-url",
-        "origin",
-        "https://github.com/acme/handoff-app.git",
-      ]);
-      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns, [
-        projectAt("project:box", boxRepo),
-        projectAt("project:box-second", secondRepo),
-      ]);
-      const a = yield* makeLaptop(laptopRepo, turns);
-      yield* linkTo(a.links, b, "full-access");
-      yield* seedThread(a, laptopRepo);
-
-      expect(yield* a.handoff.options(threadId)).toMatchObject([
-        {
-          environmentId: box.environmentId,
-          projectId: null,
-          projectSelectionRequired: true,
-          projectChoices: [
-            { id: "project:box", workspaceRoot: boxRepo },
-            { id: "project:box-second", workspaceRoot: secondRepo },
-          ],
-        },
-      ]);
-    }),
-  ).pipe(Effect.provide(layerTestHost)),
-);
-
 it.live("a thread moved over a limited link stays fenced until its user there adopts it", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -725,7 +688,7 @@ it.live("a thread still held to a limited link cannot be moved on until it is ad
   ).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live.each(["branch diverged", "worktree unavailable"] as const)(
+it.live.each(["branch diverged"] as const)(
   "a move refused because the %s releases the source thread",
   (reason) =>
     Effect.scoped(

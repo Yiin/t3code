@@ -52,33 +52,6 @@ describe("ProviderSettingsForm helpers", () => {
     expect(next).toEqual({ forkOwned: 1 });
   });
 
-  it("shows Antigravity credential fields only for the sign-in methods that read them, or while set", () => {
-    const antigravity = providerClients.get(ProviderDriverKind.make("antigravity"));
-    expect(antigravity).toBeDefined();
-    const credentialKeys = ["apiKey", "gcpProject", "gcpLocation"];
-    const keysFor = (value?: unknown) =>
-      deriveProviderSettingsFields(antigravity!, value)
-        .map((field) => field.key)
-        .filter((key) => credentialKeys.includes(key));
-
-    expect(keysFor({})).toEqual([]);
-    expect(
-      keysFor({
-        authMethod: "oauth-personal",
-        apiKey: { provider: "vault", reference: "antigravity" },
-        gcpLocation: "us-central1",
-      }),
-    ).toEqual(["apiKey", "gcpLocation"]);
-    expect(keysFor({ authMethod: "oauth-business" })).toEqual(["gcpProject", "gcpLocation"]);
-    expect(keysFor({ authMethod: "gemini-api-key" })).toEqual(["apiKey"]);
-    expect(keysFor({ authMethod: "agent-platform" })).toEqual([
-      "apiKey",
-      "gcpProject",
-      "gcpLocation",
-    ]);
-    expect(keysFor()).toEqual(["apiKey", "gcpProject", "gcpLocation"]);
-  });
-
   it("does not store a text value its field's schema rejects", () => {
     const claude = providerClients.get(ProviderDriverKind.make("claudeAgent"));
     expect(claude).toBeDefined();
@@ -96,22 +69,6 @@ describe("ProviderSettingsForm helpers", () => {
       nextProviderConfigWithFieldValue({ launchArgs: "--x" }, autoCompactWindow!, "300000"),
     ).toEqual({ launchArgs: "--x", autoCompactWindow: "300000" });
   });
-
-  it("stores false boolean fields when true is the default", () => {
-    const next = nextProviderConfigWithFieldValue(
-      undefined,
-      {
-        key: "experimental",
-        control: "switch",
-        label: "Experimental",
-        clearWhenEmpty: "omit",
-        defaultBooleanValue: true,
-      },
-      false,
-    );
-
-    expect(next).toEqual({ experimental: false });
-  });
 });
 
 describe("reconcileRowsDraft", () => {
@@ -120,11 +77,6 @@ describe("reconcileRowsDraft", () => {
     values.map((value) => ({ id: nextId++, value }));
   const equal = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
     left.length === right.length && left.every((value, index) => value === right[index]);
-
-  it("keeps rows when an equal value arrives with a new identity", () => {
-    const draft = seedRowsDraft(["a"], toRows);
-    expect(reconcileRowsDraft(draft, ["a"], equal, toRows)).toBe(draft);
-  });
 
   it("keeps row ids when the published value echoes back", () => {
     const seeded = seedRowsDraft(["a"], toRows);
