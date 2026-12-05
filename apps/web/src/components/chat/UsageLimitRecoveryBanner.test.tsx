@@ -3,7 +3,7 @@ import { GTProvider, initializeGT } from "gt-react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { usageLimitRecoveryBannerItem } from "./UsageLimitRecoveryBanner";
+import { useUsageLimitRecoveryBannerItem } from "./UsageLimitRecoveryBanner";
 
 describe("usageLimitRecoveryBannerItem account switch", () => {
   beforeAll(() => {
@@ -24,18 +24,22 @@ describe("usageLimitRecoveryBannerItem account switch", () => {
     onChange: async () => undefined,
   };
 
-  function renderActions(item: ReturnType<typeof usageLimitRecoveryBannerItem>) {
+  type BannerProps = Parameters<typeof useUsageLimitRecoveryBannerItem>[0];
+
+  function BannerActions({ props }: { props: BannerProps }) {
+    return <>{useUsageLimitRecoveryBannerItem(props)?.actions}</>;
+  }
+
+  function renderActions(props: BannerProps) {
     return renderToStaticMarkup(
       <GTProvider locale="en" translations={{}}>
-        {item.actions}
+        <BannerActions props={props} />
       </GTProvider>,
     );
   }
 
   it("waits for the reset while the limited account stays picked", () => {
-    const markup = renderActions(
-      usageLimitRecoveryBannerItem({ ...baseProps, switchedAccount: null }),
-    );
+    const markup = renderActions({ ...baseProps, switchedAccount: null });
 
     expect(markup).toContain("Resume at reset");
     expect(markup).toContain("Snooze until reset");
@@ -43,12 +47,10 @@ describe("usageLimitRecoveryBannerItem account switch", () => {
   });
 
   it("offers to resume now when another account is picked", () => {
-    const markup = renderActions(
-      usageLimitRecoveryBannerItem({
-        ...baseProps,
-        switchedAccount: { label: "Claude Work", onResumeNow: () => undefined },
-      }),
-    );
+    const markup = renderActions({
+      ...baseProps,
+      switchedAccount: { label: "Claude Work", onResumeNow: () => undefined },
+    });
 
     expect(markup).toContain("Resume now on Claude Work");
     expect(markup).not.toContain("Resume at reset");
@@ -57,26 +59,22 @@ describe("usageLimitRecoveryBannerItem account switch", () => {
   });
 
   it("keeps an armed auto-resume cancellable after an account switch", () => {
-    const markup = renderActions(
-      usageLimitRecoveryBannerItem({
-        ...baseProps,
-        recovery: { runId, resetAt: baseProps.resetAt, autoResume: true },
-        switchedAccount: { label: "Claude Work", onResumeNow: () => undefined },
-      }),
-    );
+    const markup = renderActions({
+      ...baseProps,
+      recovery: { runId, resetAt: baseProps.resetAt, autoResume: true },
+      switchedAccount: { label: "Claude Work", onResumeNow: () => undefined },
+    });
 
     expect(markup).toContain("Resume now on Claude Work");
     expect(markup).toContain("Cancel auto-resume");
   });
 
   it("offers the switch even when the reset time is unknown", () => {
-    const markup = renderActions(
-      usageLimitRecoveryBannerItem({
-        ...baseProps,
-        resetAt: null,
-        switchedAccount: { label: "Claude Work", onResumeNow: () => undefined },
-      }),
-    );
+    const markup = renderActions({
+      ...baseProps,
+      resetAt: null,
+      switchedAccount: { label: "Claude Work", onResumeNow: () => undefined },
+    });
 
     expect(markup).toContain("Resume now on Claude Work");
   });
