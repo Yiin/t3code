@@ -950,6 +950,16 @@ export class ClaudeBackgroundWorkBlocksQueryReplacementError extends Schema.Tagg
   }
 }
 
+/** The resume point is no longer in the session's live chain, usually because a later compaction replaced it. */
+export class ClaudeResumeAnchorMissingError extends Schema.TaggedError<ClaudeResumeAnchorMissingError>()(
+  "ClaudeResumeAnchorMissingError",
+  { sessionId: Schema.String, messageId: Schema.String },
+) {
+  override get message(): string {
+    return `Claude session ${this.sessionId} no longer holds message ${this.messageId}, so it cannot resume there.`;
+  }
+}
+
 export class ClaudeAppendSystemPromptFileError extends Schema.TaggedError<ClaudeAppendSystemPromptFileError>()(
   "ClaudeAppendSystemPromptFileError",
   {
@@ -1782,8 +1792,11 @@ export const layerQueryRunner: Layer.Layer<
       // Jobs the agent starts inherit the thread, so port discovery can attribute their servers.
       let resumeSessionAt = sdkOptions.resumeSessionAt;
       let endsOnFailedRequest = false;
-      if (input.resume && sdkOptions.resume !== undefined) {
-        const messages = yield* runClaudeWorker({
+      if (
+        sdkOptions.resume !== undefined &&
+        (input.resume || sdkOptions.resumeSessionAt !== undefined)
+      ) {
+        const read = runClaudeWorker({
           method: "getSessionMessages",
           sessionId: sdkOptions.resume,
           options: sdkOptions.cwd === undefined ? {} : { dir: sdkOptions.cwd },
@@ -1794,13 +1807,31 @@ export const layerQueryRunner: Layer.Layer<
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.provideService(Path.Path, path),
         );
-        const boundary =
-          resumeSessionAt === undefined
-            ? messages.length
-            : messages.findIndex((message) => message.uuid === resumeSessionAt) + 1;
-        const history = messages.slice(0, boundary);
-        endsOnFailedRequest = claudeHistoryEndsOnFailedRequest(history);
-        resumeSessionAt = claudeResumeSessionAt(history) ?? resumeSessionAt;
+        // Only a manual resume needs the history; a pinned head alone leaves an unreadable one to the CLI.
+        const messages = input.resume
+          ? yield* read
+          : yield* read.pipe(Effect.orElseSucceed(() => undefined));
+        if (messages !== undefined) {
+          const anchorIndex =
+            resumeSessionAt === undefined
+              ? messages.length - 1
+              : messages.findIndex((message) => message.uuid === resumeSessionAt);
+          // The CLI resumes only inside the chain after the newest compaction boundary.
+          if (resumeSessionAt !== undefined && anchorIndex < 0) {
+            return yield* queryRunnerError(
+              new ClaudeResumeAnchorMissingError({
+                sessionId: sdkOptions.resume,
+                messageId: resumeSessionAt,
+              }),
+              "getSessionMessages",
+            );
+          }
+          if (input.resume) {
+            const history = messages.slice(0, anchorIndex + 1);
+            endsOnFailedRequest = claudeHistoryEndsOnFailedRequest(history);
+            resumeSessionAt = claudeResumeSessionAt(history) ?? resumeSessionAt;
+          }
+        }
       }
       const queryOptions = {
         ...sdkOptions,

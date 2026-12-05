@@ -46,6 +46,7 @@ import {
   ClaudeAppendSystemPromptFileError,
   ClaudeBackgroundWorkBlocksQueryReplacementError,
   ClaudeProviderCapabilitiesV2,
+  ClaudeResumeAnchorMissingError,
 } from "../Adapters/ClaudeAdapterV2.ts";
 import {
   CodexProviderCapabilitiesV2,
@@ -2375,6 +2376,57 @@ describe("orchestration v2 provider switching", () => {
             }),
         );
       }),
+  );
+
+  // regression: a Claude rollback pin that a later compaction replaced failed every turn.
+  it.live("recovers in a fresh native session when Claude's resume point was compacted away", () =>
+    Effect.gen(function* () {
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const loseNativeSessionOnce = yield* Ref.make(false);
+      yield* unverifiedReplacementHarness(
+        "claude-resume-anchor-compacted",
+        [
+          makeTestAdapter({
+            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            responseByRunOrdinal: {},
+            capturedTurns,
+            loseNativeSessionOnce,
+            lostNativeSessionCause: new ClaudeAgentSdkQueryRunnerError({
+              method: "getSessionMessages",
+              cause: new ClaudeResumeAnchorMissingError({
+                sessionId: "native-session",
+                messageId: "compacted-message",
+              }),
+            }),
+            nativeThreadGeneration: yield* Ref.make(0),
+          }),
+        ],
+        ({ orchestrator, dispatchRequest, awaitSettled }) =>
+          Effect.gen(function* () {
+            yield* dispatchRequest(1, CLAUDE_MODEL_SELECTION);
+            yield* awaitSettled(1);
+            yield* Ref.set(loseNativeSessionOnce, true);
+            yield* dispatchRequest(2, CLAUDE_MODEL_SELECTION);
+            yield* awaitSettled(2);
+
+            const projection = yield* orchestrator.getThreadProjection(threadId);
+            const run2 = projection.runs.at(-1)!;
+            const failure = projection.turnItems.findLast((item) => item.type === "error");
+            assert.equal(
+              run2.status,
+              "completed",
+              `turn 2 failed: ${failure?.type === "error" ? failure.failure.message : "no error item"}`,
+            );
+            const turns = yield* Ref.get(capturedTurns);
+            assert.equal(turns.length, 2);
+            assert.notEqual(turns[1]!.nativeThreadId, turns[0]!.nativeThreadId);
+            assert.isNotEmpty(replacementRecordsFor(projection, run2.id));
+          }),
+      );
+    }),
   );
 
   // regression: #44152 a retry after the replacement failed to open prompted the lost session.

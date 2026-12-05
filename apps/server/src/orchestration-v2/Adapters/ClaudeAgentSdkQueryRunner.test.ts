@@ -10,6 +10,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderSessionId, ThreadId } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
@@ -31,7 +32,9 @@ import * as PortScanner from "../../preview/PortScanner.ts";
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import {
   ClaudeAgentSdkQueryRunner,
+  ClaudeAgentSdkQueryRunnerError,
   type ClaudeAgentSdkQueryOpenInput,
+  ClaudeResumeAnchorMissingError,
   layerQueryRunner,
   makeClaudeDescendantPoll,
   spawnClaudeProcessGroup,
@@ -260,6 +263,72 @@ it.effect("resumes a session whose history exceeds the status-probe output limit
     yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
     assert.equal(querySpy.mock.calls.length, 1);
     assert.equal(querySpy.mock.calls[0]?.[0].options?.resume, FORK_SESSION_ID);
+  }).pipe(Effect.provide(Layer.merge(realQueryRunner, NodeServices.layer))),
+);
+
+// regression: a rollback pinned a message that a later compaction moved out of the live chain,
+// and Claude Code refused every turn with "No message found with message.uuid".
+it.effect.each([
+  { anchor: "before the compaction", present: false },
+  { anchor: "after the compaction", present: true },
+])("checks a pinned resume point $anchor against the live chain", ({ present }) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const configDir = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "t3-claude-compacted-anchor-",
+    });
+    const uuid = (n: number) => `cccccccc-0000-4000-8000-00000000000${n}`;
+    const turn = (id: number, parent: string | null, role: "user" | "assistant") => ({
+      ...sessionEntry(uuid(id), parent, {
+        role,
+        content: role === "user" ? `question ${id}` : [{ type: "text", text: `answer ${id}` }],
+      }),
+      type: role,
+    });
+    yield* writeClaudeSession(configDir, [
+      turn(1, null, "user"),
+      turn(2, uuid(1), "assistant"),
+      {
+        ...sessionEntry(uuid(3), null, undefined),
+        type: "system",
+        subtype: "compact_boundary",
+        content: "Conversation compacted",
+        logicalParentUuid: uuid(2),
+        compactMetadata: { trigger: "auto", preTokens: 19979 },
+      },
+      { ...turn(4, uuid(3), "user"), isCompactSummary: true, isVisibleInTranscriptOnly: true },
+      turn(5, uuid(4), "user"),
+      turn(6, uuid(5), "assistant"),
+    ]);
+    const querySpy = vi
+      .spyOn(ClaudeSdk, "query")
+      .mockImplementation(() => ({ close: vi.fn() }) as unknown as ClaudeSdk.Query);
+    yield* Effect.addFinalizer(() => Effect.sync(() => querySpy.mockRestore()));
+    const runner = yield* ClaudeAgentSdkQueryRunner;
+    const { mcpServers: _mcpServers, ...options } = resumedMcpQueryInput.options;
+    const anchor = present ? uuid(6) : uuid(2);
+    const opened = yield* runner
+      .open({
+        ...resumedMcpQueryInput,
+        options: {
+          ...options,
+          resumeSessionAt: anchor,
+          cwd: "/repo",
+          env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
+        },
+      })
+      .pipe(Effect.exit);
+
+    if (present) {
+      assert.isTrue(Exit.isSuccess(opened));
+      if (Exit.isSuccess(opened)) yield* opened.value.close.pipe(Effect.orDie);
+      assert.equal(querySpy.mock.calls[0]?.[0].options?.resumeSessionAt, anchor);
+      return;
+    }
+    assert.equal(querySpy.mock.calls.length, 0);
+    const error = Exit.isFailure(opened) ? Cause.squash(opened.cause) : undefined;
+    assert.instanceOf(error, ClaudeAgentSdkQueryRunnerError);
+    assert.instanceOf(error.cause, ClaudeResumeAnchorMissingError);
   }).pipe(Effect.provide(Layer.merge(realQueryRunner, NodeServices.layer))),
 );
 
