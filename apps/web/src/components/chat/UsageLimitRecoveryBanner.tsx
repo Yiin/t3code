@@ -170,6 +170,7 @@ function SwitchedAccountActions({
   onChange,
   switchedAccount,
 }: RecoveryProps & { switchedAccount: NonNullable<RecoveryProps["switchedAccount"]> }) {
+  const m = useMessages();
   const gt = useGT();
   const [pending, setPending] = useState(false);
   const scheduled =

@@ -9466,7 +9466,20 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
             providerTurnOrdinal: ordinal,
             modelSelection,
           });
-        const refused = yield* switchTurn(2).pipe(Effect.flip);
+        // A thinking change waits while the background subagent runs; the prompt goes to the live process.
+        yield* switchTurn(2);
+        assert.equal(h.claude.processCount(), 1);
+        yield* h.claude.emitTo(0, F.result({ result: "Kept running subagent." }));
+        yield* h.awaitTerminal(2);
+
+        // A permission change still cannot reuse a process with background work.
+        const refused = yield* h
+          .startTurn("Restrict permissions.", {
+            providerThread: { ...h.providerThread, status: "active" },
+            providerTurnOrdinal: 3,
+            runtimePolicy: { runtimeMode: "approval-required" },
+          })
+          .pipe(Effect.flip);
         assert.equal(
           makeProviderFailure({ cause: refused, class: "provider_error" }).message,
           new ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError().message,
@@ -9478,11 +9491,11 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
           providerTurnId: settledTurn.providerTurnId,
           requestRuntimeRestart: true,
         });
-        yield* switchTurn(2);
+        yield* switchTurn(3);
         assert.equal(h.claude.processCount(), 2);
         yield* h.claude.emitTo(1, F.result({ result: "Switched model." }));
-        yield* h.awaitTerminal(2);
-        yield* switchTurn(3, CLAUDE_TEST_MODEL_SELECTION);
+        yield* h.awaitTerminal(3);
+        yield* switchTurn(4, CLAUDE_TEST_MODEL_SELECTION);
         assert.equal(h.claude.processCount(), 3);
       }).pipe(Effect.provide(layerAdapterTest)),
   );

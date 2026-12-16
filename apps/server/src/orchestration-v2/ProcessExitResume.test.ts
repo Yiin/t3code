@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   MessageId,
@@ -30,6 +31,9 @@ import {
   processExitResumeAttempt,
   processExitResumeMessageId,
 } from "./ProcessExitResume.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { resumeAfterProcessExit } from "./RestartContinuation.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
@@ -79,7 +83,7 @@ const plan = (run: OrchestrationV2Run, failure = processExitFailure) =>
       failure,
       completedAt: diedAt,
     });
-  }).pipe(Effect.provide(IdAllocator.layer));
+  }).pipe(Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer))));
 
 it("counts automatic resumes only while each resumed run dies inside the window", () => {
   assert.equal(processExitResumeAttempt(makeRun(), diedAt), 1);
@@ -185,20 +189,33 @@ const runResume = (projection: OrchestrationV2ThreadProjection, env: Record<stri
   Effect.gen(function* () {
     const commands: Array<DispatchCommand> = [];
     let recovered = 0;
+    const baseRuntime = ProviderReplayHarness.layerWithRegistry(
+      { name: "process-exit-resume" },
+      ProviderAdapterRegistry.layerFromAdapters([]),
+      { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false },
+    );
+    const wrappedThreadManagement = Layer.effect(
+      ThreadManagementService.ThreadManagementService,
+      Effect.map(ThreadManagementService.ThreadManagementService, (service) =>
+        ThreadManagementService.ThreadManagementService.of({
+          ...service,
+          getThreadRecords: () => Effect.succeed(projection) as never,
+          recoverDelegatedTask: () =>
+            Effect.sync(() => {
+              recovered += 1;
+            }),
+          dispatch: (command) => {
+            commands.push(command);
+            return Effect.succeed({} as never);
+          },
+        }),
+      ),
+    ).pipe(Layer.provide(baseRuntime));
     yield* resumeAfterProcessExit({ threadId, sourceRunId, attempt: 1 }).pipe(
       Effect.provide(
-        Layer.merge(
-          Layer.mock(ThreadManagementService.ThreadManagementService)({
-            getThreadRecords: () => Effect.succeed(projection),
-            recoverDelegatedTask: () =>
-              Effect.sync(() => {
-                recovered += 1;
-              }),
-            dispatch: (command) => {
-              commands.push(command);
-              return Effect.succeed({} as never);
-            },
-          }),
+        Layer.mergeAll(
+          baseRuntime,
+          wrappedThreadManagement,
           ConfigProvider.layer(ConfigProvider.fromEnv({ env })),
         ),
       ),

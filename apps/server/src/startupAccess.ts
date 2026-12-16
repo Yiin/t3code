@@ -273,22 +273,14 @@ export const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo): 
   [
     "T3 Code server is ready.",
     `Connection string: ${accessInfo.connectionString}`,
-<<<<<<< HEAD
     ...("openAccess" in accessInfo
       ? ["Open access is on. No pairing is required."]
-=======
-    `Token: ${accessInfo.token}`,
-    `Pairing URL: ${accessInfo.pairingUrl}`,
-    `App link: ${buildPairingAppLink(accessInfo.pairingUrl)}`,
-    ...(accessInfo.connectionString.startsWith("https://") ||
-    isLoopbackHost(new URL(accessInfo.connectionString).hostname)
-      ? []
->>>>>>> upstream/main
       : [
           `Token: ${accessInfo.token}`,
           `Pairing URL: ${accessInfo.pairingUrl}`,
           `App link: ${buildPairingAppLink(accessInfo.pairingUrl)}`,
-          ...(isLoopbackHost(new URL(accessInfo.connectionString).hostname)
+          ...(accessInfo.connectionString.startsWith("https://") ||
+          isLoopbackHost(new URL(accessInfo.connectionString).hostname)
             ? []
             : [
                 "",

@@ -378,6 +378,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           tailscaleServeEnabled: Option.none(),
           tailscaleServePort: Option.none(),
           lan: Option.none(),
+          openAccess: Option.none(),
         },
         Option.none(),
       ).pipe(

@@ -234,28 +234,15 @@ function seedEventsFromRecords(
 }
 
 function providerRegistryLookupLayer(providers: ReadonlyArray<ServerProvider>) {
-  const unsupported = () => Effect.die("Unexpected ProviderRegistry call in IdleCompaction");
-  return Layer.succeed(
+  return Layer.effect(
     ProviderRegistry.ProviderRegistry,
-    ProviderRegistry.ProviderRegistry.of({
-      getProviders: Effect.succeed(providers),
-      refresh: unsupported,
-      refreshInstance: unsupported,
-      reloadSecretsAndRefresh: unsupported,
-      rebuildMissingAndRefresh: Effect.die("Unexpected ProviderRegistry call in IdleCompaction"),
-      applySecretAndRefresh: unsupported,
-      prepareUpdate: unsupported,
-      refreshAfterUpdate: unsupported,
-      refreshWorkspaceSnapshot: unsupported,
-      runtimeModeLimits: unsupported,
-      invalidateModelCaches: unsupported,
-      refreshModelCatalog: Effect.die("Unexpected ProviderRegistry call in IdleCompaction"),
-      refreshUsageLimits: unsupported,
-      getProviderMaintenanceCapabilitiesForInstance: unsupported,
-      setProviderMaintenanceActionState: unsupported,
-      streamChanges: Stream.empty,
-    }),
-  );
+    Effect.map(ProviderRegistry.ProviderRegistry, (empty) =>
+      ProviderRegistry.ProviderRegistry.of({
+        ...empty,
+        getProviders: Effect.succeed(providers),
+      }),
+    ),
+  ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
 }
 
 function makeIdleCompactionRuntime(input: {
