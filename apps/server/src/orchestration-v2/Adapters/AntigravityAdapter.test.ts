@@ -35,6 +35,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { PROVIDER_PROCESS_EXITED_CODE } from "@t3tools/provider-core/server/failure";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import {
@@ -3326,6 +3327,76 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
         "completed",
       );
       assert.deepEqual(ops, [...expectedOps]);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "emits background_work.lost before clearing pendingBackgroundTasks when the runtime exits between turns",
+    () =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("t3-agy-lost-bg-");
+        const agy = yield* openRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          {
+            profileDirectory: profile.dir,
+            agentVersion: "1.5.29",
+            holdsFirstPrompt: true,
+            skipInitialUsage: true,
+          },
+        );
+        const turn1 = yield* agy.thread.startTurn("turn 1");
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "assistant_message",
+        );
+        yield* profile.writePlannerStep(0, { status: 3 });
+        yield* agy.send(AGY_USAGE);
+        yield* TestClock.adjust("11 seconds");
+        assert.equal((yield* turn1.awaitTerminal()).status, "completed");
+        assert.lengthOf(
+          agy.harness.eventsOf("provider_thread.updated").at(-1)?.providerThread
+            .pendingBackgroundTasks ?? [],
+          1,
+        );
+
+        const settledUpdates = new Set(agy.harness.eventsOf("provider_thread.updated"));
+        yield* agy.controller().terminate(acpTransportError("agent exited"));
+        const lost = yield* agy.harness.awaitEventOf("background_work.lost", () => true);
+        assert.lengthOf(lost.tasks, 1);
+        assert.equal(lost.tasks[0]?.awaited, true);
+        const cleared = yield* agy.harness.awaitEventOf(
+          "provider_thread.updated",
+          (event) =>
+            !settledUpdates.has(event) &&
+            (event.providerThread.pendingBackgroundTasks ?? []).length === 0,
+        );
+        assert.deepEqual(cleared.providerThread.pendingBackgroundTasks ?? [], []);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("marks unexpected mid-turn ACP process exits with PROVIDER_PROCESS_EXITED_CODE", () =>
+    Effect.gen(function* () {
+      // 1. Held post-settle turn terminated by unexpected runtime exit.
+      const heldAgy = yield* openRunningCommand({ WaitMsBeforeAsync: 10000 });
+      const heldTurn = yield* heldAgy.thread.startTurn("held turn");
+      yield* heldAgy.awaitPromptSettled();
+      yield* heldAgy.controller().terminate(acpTransportError("agent exited"));
+      const heldTerminal = yield* heldTurn.awaitTerminal();
+      assert.equal(heldTerminal.status, "failed");
+      assert.equal(heldTerminal.failure?.code, PROVIDER_PROCESS_EXITED_CODE);
+      assert.lengthOf(heldAgy.harness.eventsOf("background_work.lost"), 0);
+
+      // 2. Open prompt rejected by AcpProcessExitedError.
+      const promptAgy = yield* openAgyHarness({
+        runtime: {
+          onPrompt: () =>
+            Effect.fail(new EffectAcpErrors.AcpProcessExitedError({ code: 137, pid: 4242 })),
+        },
+      });
+      const promptTurn = yield* promptAgy.thread.startTurn("open prompt");
+      const promptTerminal = yield* promptTurn.awaitTerminal();
+      assert.equal(promptTerminal.status, "failed");
+      assert.equal(promptTerminal.failure?.code, PROVIDER_PROCESS_EXITED_CODE);
     }).pipe(Effect.provide(layerSession)),
   );
 });

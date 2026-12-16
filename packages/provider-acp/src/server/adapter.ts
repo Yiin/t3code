@@ -160,6 +160,7 @@ import {
 import {
   makeProviderFailure,
   makeProviderRetryTurnItem,
+  PROVIDER_PROCESS_EXITED_CODE,
 } from "@t3tools/provider-core/server/failure";
 import { acpSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import {
@@ -190,6 +191,15 @@ const ACP_HOST_SLEEP_TOLERANCE_MILLIS = 10_000;
 
 // pi-agent-core agents (oh-my-pi) end a turn while background work runs and reject
 // prompts until it finishes; the prompt is resent rather than failing the turn.
+const isAcpProcessExitedError = Schema.is(EffectAcpErrors.AcpProcessExitedError);
+const isAcpInputStreamEndedError = Schema.is(EffectAcpErrors.AcpInputStreamEndedError);
+const isAcpTransportError = Schema.is(EffectAcpErrors.AcpTransportError);
+
+function isAcpProcessExitFailure(error: unknown): boolean {
+  if (isAcpProcessExitedError(error) || isAcpInputStreamEndedError(error)) return true;
+  return isAcpTransportError(error) && isAcpProcessExitFailure(error.cause);
+}
+
 function isAgentBusyPromptError(error: EffectAcpErrors.AcpError): boolean {
   return (
     error._tag === "AcpRequestError" && error.errorMessage.startsWith("Agent is already processing")
@@ -3910,7 +3920,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               yield* emitTool(owner, tool, terminalStatus);
           }
         });
-        const clearTerminatedBackgroundWork = Effect.fnUntraced(function* () {
+        const clearTerminatedBackgroundWork = Effect.fnUntraced(function* (options?: {
+          readonly reportLostWork?: boolean;
+          readonly excludeLostWorkForProviderThreadId?: ProviderThreadId;
+        }) {
           pendingWirePrompts.clear();
           yield* endReleasedTools("failed");
           agentRequests.clear();
@@ -3944,6 +3957,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ([, thread]) => (thread.pendingBackgroundTasks?.length ?? 0) > 0,
           );
           for (const [nativeSessionId, thread] of threadsWithPending) {
+            const lostTasks = thread.pendingBackgroundTasks ?? [];
+            if (
+              options?.reportLostWork === true &&
+              thread.appThreadId !== null &&
+              thread.id !== options.excludeLostWorkForProviderThreadId &&
+              lostTasks.length > 0
+            ) {
+              yield* emitProviderEvent({
+                type: "background_work.lost",
+                driver,
+                threadId: thread.appThreadId,
+                providerThreadId: thread.id,
+                tasks: lostTasks,
+              });
+            }
             const cleared: OrchestrationV2ProviderThread = {
               ...thread,
               pendingBackgroundTasks: [],
@@ -3980,7 +4008,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   // complete this turn before it is failed, so stale that timer first.
                   held.backgroundFinalizeGeneration += 1;
                 }
-                yield* clearTerminatedBackgroundWork();
+                const activeProviderThreadId =
+                  held !== null && !held.finalized ? held.input.providerThread.id : undefined;
+                yield* clearTerminatedBackgroundWork({
+                  reportLostWork: true,
+                  ...(activeProviderThreadId === undefined
+                    ? {}
+                    : { excludeLostWorkForProviderThreadId: activeProviderThreadId }),
+                });
                 if (!failHeldTurn) return;
                 for (const tool of held.tools.values()) {
                   const status = toolStatus(tool.status);
@@ -3992,7 +4027,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 yield* finalizeTurn(
                   held,
                   "failed",
-                  makeProviderFailure({ class: "transport_error" }),
+                  makeProviderFailure({
+                    code: PROVIDER_PROCESS_EXITED_CODE,
+                    class: "transport_error",
+                  }),
                 );
                 return;
               }
@@ -4011,8 +4049,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 child.result = null;
                 yield* publishNativeChildStatus(child, "failed");
               }
-              yield* clearTerminatedBackgroundWork();
               const context = yield* Ref.get(activeTurn);
+              const activeProviderThreadId =
+                context !== null && !context.finalized
+                  ? context.input.providerThread.id
+                  : undefined;
+              yield* clearTerminatedBackgroundWork({
+                reportLostWork: true,
+                ...(activeProviderThreadId === undefined
+                  ? {}
+                  : { excludeLostWorkForProviderThreadId: activeProviderThreadId }),
+              });
               if (context !== null) {
                 if (!context.finalized && !context.interrupted) {
                   yield* terminalizeOpenForegroundTools(context, "failed");
@@ -4021,7 +4068,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 yield* finalizeTurn(
                   context,
                   "failed",
-                  makeProviderFailure({ class: "transport_error" }),
+                  makeProviderFailure({
+                    code: PROVIDER_PROCESS_EXITED_CODE,
+                    class: "transport_error",
+                  }),
                 );
               }
             }),
@@ -12649,13 +12699,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   // never pending ones; any other failure means its process or pipe is gone.
                   const agentAnswered =
                     Result.isSuccess(error) && error.success._tag === "AcpRequestError";
+                  const processExited =
+                    !interrupted && !agentAnswered && isAcpProcessExitFailure(failure);
                   if (!interrupted) {
                     yield* terminalizeOpenForegroundTools(context, "failed", {
                       unstartedOnly: agentAnswered,
                     });
                     if (!agentAnswered) {
                       yield* terminalizeOpenSubagents(context, "failed");
-                      yield* clearTerminatedBackgroundWork();
+                      yield* clearTerminatedBackgroundWork({
+                        reportLostWork: processExited,
+                        excludeLostWorkForProviderThreadId: context.input.providerThread.id,
+                      });
                     }
                   }
                   yield* finalizeTurn(
@@ -12664,7 +12719,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     flavor.promptFailure?.(failure) ??
                       makeProviderFailure({
                         cause: failure,
-                        class: "provider_error",
+                        ...(processExited ? { code: PROVIDER_PROCESS_EXITED_CODE } : {}),
+                        class: processExited ? "transport_error" : "provider_error",
                       }),
                   ).pipe(
                     Effect.andThen(
