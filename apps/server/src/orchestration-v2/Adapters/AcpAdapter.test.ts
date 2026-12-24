@@ -1315,8 +1315,8 @@ describe("AcpAdapter", () => {
 
   it.effect.each([
     { active: "plan", target: "compact", allowed: true },
-    // regression: #39880 omp advertises a loaded session's commands shortly after session/load.
-    { active: "plan", target: "compact", allowed: true, delayedLoad: true },
+    // regression: #39880 omp and agy advertise a loaded/resumed session's commands asynchronously.
+    { active: "plan", target: "compact", allowed: true, delayedLoad: "5 seconds" as const },
     { active: "compact", target: "plan", allowed: false },
     { active: "compact", target: undefined, allowed: false },
   ])(
@@ -1331,8 +1331,8 @@ describe("AcpAdapter", () => {
         ) {
           if (target !== undefined) {
             const eff = ctrl.emitAvailableCommands([{ name: target, description: target }], id);
-            if (delayedLoad)
-              yield* Effect.sleep("50 millis").pipe(Effect.andThen(eff), Effect.forkDetach);
+            if (delayedLoad !== undefined)
+              yield* Effect.sleep(delayedLoad).pipe(Effect.andThen(eff), Effect.forkDetach);
             else yield* eff;
           }
           return acpStartResult(id);
@@ -1363,9 +1363,9 @@ describe("AcpAdapter", () => {
         const compactFiber = yield* acp.harness.session.compactThread!(
           yield* acp.turnInputFor(otherThread, "Compact"),
         ).pipe(Effect.exit, Effect.forkScoped);
-        if (delayedLoad || target === undefined) {
+        if (delayedLoad !== undefined || target === undefined) {
           yield* Effect.yieldNow;
-          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust("25 seconds");
         }
         const result = yield* Fiber.join(compactFiber);
         assert.equal(Exit.isSuccess(result), allowed);

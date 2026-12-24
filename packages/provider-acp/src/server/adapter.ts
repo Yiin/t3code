@@ -184,8 +184,9 @@ const ACP_OPEN_REPLY_QUIET_LIMIT: Duration.Input = "2 minutes";
 // An agent shutting down can answer its prompt `cancelled` just before its process exits.
 const ACP_UNREQUESTED_CANCEL_EXIT_GRACE: Duration.Input = "3 seconds";
 const ACP_BUSY_PROMPT_RETRY_INTERVAL: Duration.Input = "1 second";
-// Agents such as omp advertise a loaded session's commands shortly after answering session/load.
-const ACP_LOADED_COMMANDS_WAIT: Duration.Input = "2 seconds";
+// Agents such as omp and agy advertise a loaded/resumed session's commands asynchronously
+// after session/load or session/resume; agy can take several seconds on long sessions.
+const ACP_LOADED_COMMANDS_WAIT: Duration.Input = "20 seconds";
 const ACP_PROMPT_INACTIVITY_SLICE_MILLIS = 60_000;
 const ACP_HOST_SLEEP_TOLERANCE_MILLIS = 10_000;
 
