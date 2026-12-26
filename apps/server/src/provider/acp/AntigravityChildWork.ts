@@ -1503,7 +1503,7 @@ interface DiskSwarmMember {
 }
 
 const BACKGROUND_TASK_STARTED = /^Tool is running as a background task with task id: (\S+)$/mu;
-const BACKGROUND_TASK_FINISHED = /^Task id "([^"]+)" finished with result:/u;
+const BACKGROUND_TASK_FINISHED = /^Task id "([^"]+)" (?:finished|was canceled) with result:/u;
 const BACKGROUND_TASK_CANCELLED =
   /^(?:Created At: .*\nCompleted At: .*\n)*Task "([^"]+)" cancelled\.\s*$/u;
 const RUNNING_STEP_STATUSES = new Set(["RUNNING", "PENDING", "IN_PROGRESS"]);
@@ -2323,6 +2323,35 @@ async function readWorkerTranscriptProgress(
     await handle.close();
   }
 }
+
+/**
+ * True when the root session's transcript still shows a background task started by the current
+ * agent process with no finish or cancel notice yet. Fails closed to `false`.
+ */
+export const readAntigravityLiveBackgroundCommand = Effect.fn(
+  "readAntigravityLiveBackgroundCommand",
+)(function* (input: {
+  readonly profileDirectory: string;
+  readonly sessionId: string;
+  /** Clock millis when the current agent process started. */
+  readonly agentStartedAt: number;
+}): Effect.fn.Return<boolean> {
+  if (!NATIVE_ID.test(input.sessionId)) return false;
+  const read = async (): Promise<boolean> => {
+    const profileRoot = await antigravityProfileRoot(input.profileDirectory);
+    if (profileRoot === undefined) return false;
+    const progress = await readWorkerTranscriptProgress(
+      profileRoot,
+      input.sessionId,
+      input.agentStartedAt,
+    );
+    return progress?.hasRunningCommand === true;
+  };
+  return yield* Effect.tryPromise({
+    try: read,
+    catch: (cause) => new AntigravityChildWorkReadError({ cause }),
+  }).pipe(Effect.orElseSucceed(() => false));
+});
 
 /**
  * Native swarm work the watchdog cannot see over ACP. A worker the roster marks working counts by

@@ -1119,6 +1119,80 @@ describe("AntigravityAdapter silent prompts", () => {
       assert.equal(terminal.status, "completed", terminal.failure?.message);
     }).pipe(Effect.provide(layerSession)),
   );
+
+  it.effect(
+    "completes a silent /compact after CHECKPOINT and keeps agy alive while a root background command runs",
+    () =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("t3-ag-silent-compact-");
+        yield* profile.appendStep(14, 3, "Watch workers.");
+        const compacted = yield* Deferred.make<void>();
+        let promptCount = 0;
+        const agy = yield* openAgyHarness({
+          profileDirectory: profile.dir,
+          agentVersion: "1.6.1",
+          runtime: {
+            onStart: (ctrl) =>
+              ctrl
+                .emitSessionUpdate({
+                  sessionUpdate: "available_commands_update",
+                  availableCommands: [{ name: "compact", description: "Compact conversation" }],
+                })
+                .pipe(Effect.as(agyStartResult(SESSION_ID))),
+            onPrompt: Effect.fn("silentCompact.onPrompt")(function* (_p, _o, ctrl) {
+              promptCount += 1;
+              if (promptCount === 2) return END_TURN;
+              yield* profile.writeTranscript(SESSION_ID, [
+                {
+                  step_index: 1,
+                  source: "MODEL",
+                  type: "GENERIC",
+                  status: "RUNNING",
+                  created_at: "1970-01-01T00:00:01.000Z",
+                  content: `Created At: 1970-01-01T00:00:01.000Z\nTool is running as a background task with task id: ${SESSION_ID}/task-1\nTask Description: waitany.sh`,
+                },
+                {
+                  step_index: 2,
+                  source: "USER_EXPLICIT",
+                  type: "USER_INPUT",
+                  status: "DONE",
+                  created_at: "1970-01-01T00:00:02.000Z",
+                  content: "<USER_REQUEST>\n/compact\n</USER_REQUEST>",
+                },
+                {
+                  step_index: 3,
+                  source: "SYSTEM",
+                  type: "CHECKPOINT",
+                  status: "DONE",
+                  created_at: "1970-01-01T00:00:03.000Z",
+                  content: "# Resuming from a compaction",
+                },
+              ]);
+              yield* profile.appendStep(14, 3, "/compact");
+              yield* profile.appendStep(23, 3, "# Resuming from a compaction");
+              yield* ctrl.emitSessionUpdate(AGY_USAGE);
+              yield* Deferred.succeed(compacted, undefined);
+              return yield* Effect.never;
+            }),
+          },
+        });
+        const turn = yield* agy.thread.compact("Compact the conversation.");
+        yield* Deferred.await(compacted);
+        yield* TestClock.adjust("11 seconds");
+        const terminal = yield* turn.awaitTerminal();
+        assert.equal(terminal.status, "completed", terminal.failure?.message);
+        assert.isTrue(
+          agy.harness
+            .turnItems(turn)
+            .some((item) => item.type === "compaction" && item.status === "completed"),
+        );
+        // The live root background command keeps agy alive instead of recycling it.
+        assert.equal(agy.spawnCount(), 1);
+        const followUp = yield* agy.thread.turn("Status?");
+        assert.equal(followUp.terminal.status, "completed");
+        assert.equal(agy.spawnCount(), 1);
+      }).pipe(Effect.provide(layerSession)),
+  );
 });
 
 describe("AntigravityAdapter html_render pages", () => {

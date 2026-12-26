@@ -38,6 +38,7 @@ import {
   readAntigravityChildrenAtWork,
   readAntigravityDetachedChildrenAtWork,
   readAntigravityExecutedModel,
+  readAntigravityLiveBackgroundCommand,
   readAntigravityPendingReply,
   readAntigravityPromptBackgroundActivity,
   readAntigravitySubagentTranscript,
@@ -440,6 +441,12 @@ export function makeAntigravityAcpAdapterFlavor(
             readAntigravityPromptBackgroundActivity({
               profileDirectory,
               rootSessionId: sessionId,
+              agentStartedAt,
+            }),
+          hasLiveBackgroundCommand: (sessionId: string, agentStartedAt: number) =>
+            readAntigravityLiveBackgroundCommand({
+              profileDirectory,
+              sessionId,
               agentStartedAt,
             }),
           executedModel: (sessionId: string) =>

@@ -18,6 +18,8 @@ import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityPro
 const ERROR_STEP_TYPE = 17;
 // CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered within this turn.
 const PLANNER_RESPONSE_STEP_TYPE = 15;
+// CORTEX_STEP_TYPE_CHECKPOINT: /compact writes a DONE checkpoint instead of a planner response.
+const CHECKPOINT_STEP_TYPE = 23;
 // CORTEX_STEP_STATUS_DONE.
 const DONE_STEP_STATUS = 3;
 // The harness error text leads the payload; a Go stack trace follows it.
@@ -94,6 +96,7 @@ interface LastStep {
   readonly payload: Uint8Array | null;
   readonly reachedModel: boolean;
   readonly plannerFinal: boolean;
+  readonly compactionFinal: boolean;
 }
 
 class AntigravitySessionLogError extends Schema.TaggedError<AntigravitySessionLogError>()(
@@ -168,6 +171,7 @@ const lastStepAfter =
           antigravityPlannerStepHasToolCalls(full.payload) === false;
       }
     }
+    const compactionFinal = row.type === CHECKPOINT_STEP_TYPE && status === DONE_STEP_STATUS;
     const reachedModel =
       database
         .prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1")
@@ -178,6 +182,7 @@ const lastStepAfter =
       payload: row.payload instanceof Uint8Array ? row.payload : null,
       reachedModel,
       plannerFinal,
+      compactionFinal,
     };
   };
 
@@ -341,7 +346,7 @@ const conversationSegments = ["antigravity-acp", "conversations"];
 
 type PromptOutcomeCheck = (
   result: EffectAcpSchema.PromptResponse,
-  options?: { readonly retired?: boolean },
+  options?: { readonly retired?: boolean; readonly compaction?: boolean },
 ) => Effect.Effect<ReturnType<typeof turnFailure> | "completed">;
 
 interface PromptBaseline {
@@ -418,7 +423,7 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
       : startIndex;
   const check: PromptOutcomeCheck = Effect.fn("AntigravityTurnOutcome.check")(function* (
     result: EffectAcpSchema.PromptResponse,
-    options?: { readonly retired?: boolean },
+    options?: { readonly retired?: boolean; readonly compaction?: boolean },
   ) {
     // The same file as before the prompt, or one this prompt created, still unlinked.
     const after = yield* Effect.tryPromise({
@@ -439,10 +444,14 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
       : undefined;
     // A retired prompt's check runs long after the error, so a relative delay has no anchor.
     const retired = options?.retired === true;
+    const compaction = options?.compaction === true;
     const now = retired ? undefined : yield* DateTime.now;
     const failure = turnFailure(result.stopReason, step, now);
-    // The reply finished but session/prompt never answered.
-    const finished = retired && failure === undefined && step?.plannerFinal === true;
+    // The reply (or /compact checkpoint) finished but session/prompt never answered.
+    const finished =
+      retired &&
+      failure === undefined &&
+      (step?.plannerFinal === true || (compaction && step?.compactionFinal === true));
     return finished ? ("completed" as const) : failure;
   });
   promptBaselines.set(check, {

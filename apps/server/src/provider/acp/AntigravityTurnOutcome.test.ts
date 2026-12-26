@@ -14,6 +14,7 @@ const USER_INPUT = 14;
 const PLANNER_RESPONSE = 15;
 const TOOL = 8;
 const ERROR_MESSAGE = 17;
+const CHECKPOINT = 23;
 
 // Error-step payloads trimmed from Antigravity 1.4.5 against a local Gemini endpoint.
 const errorPayload = (error: string) =>
@@ -570,7 +571,10 @@ describe("watchAntigravityPromptOutcome", () => {
           ]),
         );
         let nextIndex = 0;
-        const runRetired = (steps: ReadonlyArray<readonly [number, number, number, Uint8Array]>) =>
+        const runRetired = (
+          steps: ReadonlyArray<readonly [number, number, number, Uint8Array]>,
+          options?: { readonly compaction?: boolean },
+        ) =>
           Effect.gen(function* () {
             const check = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
             const database = new NodeSqlite.DatabaseSync(
@@ -587,7 +591,7 @@ describe("watchAntigravityPromptOutcome", () => {
             } finally {
               database.close();
             }
-            return yield* check({ stopReason: "end_turn" }, { retired: true });
+            return yield* check({ stopReason: "end_turn" }, { retired: true, ...options });
           });
 
         assert.equal(
@@ -609,6 +613,32 @@ describe("watchAntigravityPromptOutcome", () => {
             [USER_INPUT, 3, 0, Buffer.from("Still thinking")],
             [PLANNER_RESPONSE, 2, 0, finalPlannerPayload],
           ]),
+        );
+        assert.equal(
+          yield* runRetired(
+            [
+              [USER_INPUT, 3, 0, Buffer.from("/compact")],
+              [CHECKPOINT, 3, 0, Buffer.from("# Resuming from a compaction")],
+            ],
+            { compaction: true },
+          ),
+          "completed",
+        );
+        assert.isUndefined(
+          yield* runRetired([
+            [USER_INPUT, 3, 0, Buffer.from("Regular prompt")],
+            [CHECKPOINT, 3, 0, Buffer.from("# Auto-compaction mid-turn")],
+          ]),
+          "a DONE checkpoint only finishes an explicit /compact turn",
+        );
+        assert.isUndefined(
+          yield* runRetired(
+            [
+              [USER_INPUT, 3, 0, Buffer.from("/compact")],
+              [CHECKPOINT, 2, 0, Buffer.from("Compacting")],
+            ],
+            { compaction: true },
+          ),
         );
       }).pipe(Effect.provide(NodeServices.layer)),
   );

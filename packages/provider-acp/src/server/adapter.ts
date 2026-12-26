@@ -478,7 +478,7 @@ interface AcpPromptOutcomeFailure {
 
 type AcpPromptOutcomeCheck = (
   result: EffectAcpSchema.PromptResponse,
-  options?: { readonly retired?: boolean },
+  options?: { readonly retired?: boolean; readonly compaction?: boolean },
 ) => Effect.Effect<AcpPromptOutcomeFailure | "completed" | undefined>;
 
 export interface AcpApprovalPresentation {
@@ -888,6 +888,15 @@ export interface AcpAdapterFlavor {
     sessionId: string,
     agentStartedAt: number,
   ) => Effect.Effect<AcpPromptBackgroundActivity | undefined>;
+  /**
+   * True when the agent process still owns a live background command outside this turn's ACP
+   * tool stream (for example, after an earlier post-settle hold expired). Keeps
+   * `retireFinishedSilentPrompt` from recycling the process and killing that command.
+   */
+  readonly hasLiveBackgroundCommand?: (
+    sessionId: string,
+    agentStartedAt: number,
+  ) => Effect.Effect<boolean>;
   /** Grok can retain task_already_running until process exit. */
   readonly restartRuntimeAfterInterrupt?: boolean;
   /** Prompt failures after which the agent process keeps failing until replaced. */
@@ -11783,6 +11792,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             dispatched: Deferred.Deferred<void, never>,
             activitySeq: number,
             backgroundActivity: AcpPromptBackgroundActivity | undefined,
+            hasNativeLiveBackgroundCommand: boolean,
           ) {
             const retired = yield* runRuntimeCallbackAtGeneration(
               runtimeGeneration,
@@ -11812,7 +11822,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 }
                 const recorded = yield* checkPromptOutcome(
                   { stopReason: "end_turn" },
-                  { retired: true },
+                  { retired: true, compaction: isCompactionMessage(context.input.message) },
                 ).pipe(
                   Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
                   Effect.catchCause((cause) =>
@@ -11844,7 +11854,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   : [];
                 const hasPriorDetachedCommands =
                   canDetachOpenPromptCommands &&
-                  (yield* hasRunningDetachedOutlivingCommands(context.nativeThreadId));
+                  ((yield* hasRunningDetachedOutlivingCommands(context.nativeThreadId)) ||
+                    hasNativeLiveBackgroundCommand);
                 if (detachableCommands.length > 0 || hasPriorDetachedCommands) {
                   context.unsettledReplyVerifyFiber = undefined;
                   if (detachableCommands.length > 0) {
@@ -11933,6 +11944,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             // Read before the permit so Stop and the next turn never wait on it. This check
             // leaves `lastBackgroundProgressTokens` to the inactivity watchdog.
             const backgroundActivity = yield* readPromptBackgroundActivity(context.nativeThreadId);
+            const hasNativeLiveBackgroundCommand = yield* hasLiveBackgroundCommand(
+              context.nativeThreadId,
+            );
             yield* runtimeTransitionPermit.withPermit(
               retireFinishedSilentPrompt(
                 context,
@@ -11941,6 +11955,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 dispatched,
                 activitySeq,
                 backgroundActivity,
+                hasNativeLiveBackgroundCommand,
               ),
             );
           }).pipe(
@@ -12000,6 +12015,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   reason: Cause.isTimeoutError(Cause.squash(cause)) ? "timeout" : "defect",
                 }).pipe(Effect.as(undefined)),
               ),
+            );
+          },
+        );
+
+        const hasLiveBackgroundCommand = Effect.fn("AcpAdapter.hasLiveBackgroundCommand")(
+          function* (sessionId: string) {
+            if (flavor.hasLiveBackgroundCommand === undefined) return false;
+            return yield* flavor.hasLiveBackgroundCommand(sessionId, runtimeStartedAt).pipe(
+              Effect.timeout(PROMPT_BACKGROUND_ACTIVITY_READ_TIMEOUT),
+              Effect.catchCause(() => Effect.succeed(false)),
             );
           },
         );
@@ -12069,7 +12094,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               const recorded =
                 checkPromptOutcome === undefined
                   ? undefined
-                  : yield* checkPromptOutcome({ stopReason: "end_turn" }, { retired: true }).pipe(
+                  : yield* checkPromptOutcome(
+                      { stopReason: "end_turn" },
+                      { retired: true, compaction: isCompactionMessage(context.input.message) },
+                    ).pipe(
                       Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
                       Effect.catchCause((cause) =>
                         Effect.logError("failed to check a silent ACP prompt's outcome", {
