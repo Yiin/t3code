@@ -215,6 +215,22 @@ it("surfaces Codex managed requirements rejections for simple and compound polic
   );
 });
 
+it("recognises disk-full stderr on provider process exit without leaking raw output", () => {
+  const failure = makeProviderFailure({
+    cause: {
+      _tag: "AcpProcessExitedError",
+      code: 2,
+      stderr: "panic: write /home/user/.t3/secret-path: no space left on device",
+    },
+    class: "transport_error",
+  });
+  assert.equal(
+    failure.message,
+    "The provider process exited with code 2. The disk is full (ENOSPC). Free disk space and retry the turn.",
+  );
+  assert.notInclude(failure.message, "secret-path");
+});
+
 it("does not expose defect text nested inside a known error category", () => {
   const failure = makeProviderFailure({
     cause: {

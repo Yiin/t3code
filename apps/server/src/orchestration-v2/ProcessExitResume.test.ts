@@ -72,7 +72,11 @@ const providerThread = {
   id: ProviderThreadId.make("provider-thread:process-exit"),
 } as unknown as OrchestrationV2ProviderThread;
 
-const plan = (run: OrchestrationV2Run, failure = processExitFailure) =>
+const plan = (
+  run: OrchestrationV2Run,
+  failure = processExitFailure,
+  sourceMessage?: Parameters<typeof planProcessExitResume>[0]["sourceMessage"],
+) =>
   Effect.gen(function* () {
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     return planProcessExitResume({
@@ -82,6 +86,7 @@ const plan = (run: OrchestrationV2Run, failure = processExitFailure) =>
       providerThread,
       failure,
       completedAt: diedAt,
+      ...(sourceMessage === undefined ? {} : { sourceMessage }),
     });
   }).pipe(Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer))));
 
@@ -158,6 +163,18 @@ it.effect("ignores failures that are not a process exit", () =>
   Effect.gen(function* () {
     assert.isNull(
       yield* plan(makeRun(), makeProviderFailure({ message: "boom", class: "transport_error" })),
+    );
+  }),
+);
+
+it.effect("skips planning a resume for native maintenance commands like /compact", () =>
+  Effect.gen(function* () {
+    assert.isNull(
+      yield* plan(makeRun(), processExitFailure, { text: "/compact", attachments: [] }),
+    );
+    assert.isNull(yield* plan(makeRun(), processExitFailure, { text: "/logout", attachments: [] }));
+    assert.isNotNull(
+      yield* plan(makeRun(), processExitFailure, { text: "fix the build", attachments: [] }),
     );
   }),
 );

@@ -3450,14 +3450,24 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
 
   it.effect("marks unexpected mid-turn ACP process exits with PROVIDER_PROCESS_EXITED_CODE", () =>
     Effect.gen(function* () {
-      // 1. Held post-settle turn terminated by unexpected runtime exit.
+      // 1. Held post-settle turn terminated by unexpected runtime exit preserves exit cause.
       const heldAgy = yield* openRunningCommand({ WaitMsBeforeAsync: 10000 });
       const heldTurn = yield* heldAgy.thread.startTurn("held turn");
       yield* heldAgy.awaitPromptSettled();
-      yield* heldAgy.controller().terminate(acpTransportError("agent exited"));
+      yield* heldAgy.controller().terminate(
+        new EffectAcpErrors.AcpProcessExitedError({
+          code: 2,
+          pid: 4242,
+          stderr: "write failed: no space left on device",
+        }),
+      );
       const heldTerminal = yield* heldTurn.awaitTerminal();
       assert.equal(heldTerminal.status, "failed");
       assert.equal(heldTerminal.failure?.code, PROVIDER_PROCESS_EXITED_CODE);
+      assert.equal(
+        heldTerminal.failure?.message,
+        "The provider process exited with code 2. The disk is full (ENOSPC). Free disk space and retry the turn.",
+      );
       assert.lengthOf(heldAgy.harness.eventsOf("background_work.lost"), 0);
 
       // 2. Open prompt rejected by AcpProcessExitedError.

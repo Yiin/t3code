@@ -79,15 +79,22 @@ const PROVIDER_FAILURE_CATEGORIES: Partial<
 
 // macOS privacy protection (TCC) refuses a CLI the project folder with EPERM.
 const PERMISSION_DENIED_OUTPUT = /\bEPERM\b|Operation not permitted/u;
+const DISK_FULL_OUTPUT = /\bENOSPC\b|no space left on device/iu;
 
 /**
  * What to do after a provider CLI exits on its own. Only recognises the
  * output; the output itself stays out of the message.
  */
 export function providerProcessExitGuidance(output: unknown): string {
-  return typeof output === "string" && PERMISSION_DENIED_OUTPUT.test(output)
-    ? "It was denied access to a file or folder (EPERM). On macOS, allow T3 Code under System Settings > Privacy & Security > Files and Folders, or move the project out of Desktop, Documents, or Downloads, then retry the turn."
-    : "Check the server logs for the provider's output, then retry the turn.";
+  if (typeof output === "string") {
+    if (PERMISSION_DENIED_OUTPUT.test(output)) {
+      return "It was denied access to a file or folder (EPERM). On macOS, allow T3 Code under System Settings > Privacy & Security > Files and Folders, or move the project out of Desktop, Documents, or Downloads, then retry the turn.";
+    }
+    if (DISK_FULL_OUTPUT.test(output)) {
+      return "The disk is full (ENOSPC). Free disk space and retry the turn.";
+    }
+  }
+  return "Check the server logs for the provider's output, then retry the turn.";
 }
 
 // codex_protocol::protocol::validate_thread_goal_objective

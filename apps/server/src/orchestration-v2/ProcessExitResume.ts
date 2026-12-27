@@ -1,4 +1,5 @@
 import {
+  type ChatAttachment,
   CommandId,
   MessageId,
   type OrchestrationV2ExecutionNode,
@@ -14,6 +15,7 @@ import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
+import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 
 /** Automatic resumes allowed in a row before the thread waits for the user. */
@@ -84,11 +86,18 @@ export function planProcessExitResume(input: {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly failure: OrchestrationV2ProviderFailure;
   readonly completedAt: DateTime.Utc;
+  readonly sourceMessage?: {
+    readonly text: string;
+    readonly attachments: ReadonlyArray<ChatAttachment>;
+  };
 }): {
   readonly notice: OrchestrationV2TurnItem;
   readonly effects: ReadonlyArray<PendingOrchestrationEffectV2>;
 } | null {
   if (input.failure.code == null || !PROCESS_EXIT_FAILURE_CODES.has(input.failure.code)) {
+    return null;
+  }
+  if (input.sourceMessage !== undefined && isNativeMaintenanceCommand(input.sourceMessage)) {
     return null;
   }
   const attempt = processExitResumeAttempt(input.run, input.completedAt);

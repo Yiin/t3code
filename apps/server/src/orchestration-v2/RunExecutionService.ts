@@ -842,6 +842,10 @@ export const layer: Layer.Layer<
         readonly checkpointScope: OrchestrationV2CheckpointScope;
         readonly providerThread: OrchestrationV2ProviderThread;
         readonly attempt: OrchestrationV2RunAttempt;
+        readonly sourceMessage?: Pick<
+          ProviderAdapter.ProviderAdapterTurnMessage,
+          "text" | "attachments"
+        >;
         readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
         readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
         readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
@@ -999,6 +1003,9 @@ export const layer: Layer.Layer<
                 providerThread: input.providerThread,
                 failure: input.terminal.failure,
                 completedAt,
+                ...(input.sourceMessage === undefined
+                  ? {}
+                  : { sourceMessage: input.sourceMessage }),
               })
             : null;
         // Every settled run, failed or stopped included, captures a rollback point for the next message; enqueue before later starts on this effect lane.
@@ -1338,6 +1345,7 @@ export const layer: Layer.Layer<
                 checkpointScope: input.checkpointScope,
                 providerThread: input.providerThread,
                 attempt: input.attempt,
+                sourceMessage: input.message,
                 terminal: makeFailedTerminalEvent(
                   makeProviderFailure({
                     cause: Cause.squash(cause),
@@ -1489,6 +1497,7 @@ export const layer: Layer.Layer<
                 checkpointScope: input.checkpointScope,
                 providerThread,
                 attempt: input.attempt,
+                sourceMessage: input.message,
                 ...(input.shouldFinalizeRun === undefined
                   ? {}
                   : {
@@ -2498,6 +2507,7 @@ export const layer: Layer.Layer<
                       checkpointScope: input.checkpointScope,
                       providerThread,
                       attempt: input.attempt,
+                      sourceMessage: input.message,
                       writeIfRunCurrent: {
                         activeAttemptId: input.attempt.id,
                         expectedStatus: "running",
@@ -2711,6 +2721,7 @@ export const layer: Layer.Layer<
                           checkpointScope: input.checkpointScope,
                           providerThread,
                           attempt: input.attempt,
+                          sourceMessage: input.message,
                           writeIfRunCurrent: {
                             activeAttemptId: input.attempt.id,
                             expectedStatus: "running",
